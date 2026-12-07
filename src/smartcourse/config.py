@@ -152,6 +152,42 @@ class Settings(BaseSettings):
     # delivery failures; longer and a dead broker holds locks for no reason.
     kafka_message_timeout_ms: int = 30_000
 
+    # --- consumers --------------------------------------------------------
+    # Which consumer group the notification consumer joins.
+    #
+    # Kafka gives each message to exactly one member of a group, and a copy
+    # to every other group. So this name is what keeps the notification
+    # consumer and Area D's analytics consumer from stealing each other's
+    # messages - and getting it wrong raises nothing at all. Half the
+    # welcome notifications would simply never be sent.
+    #
+    # A setting rather than a constant because it is also the *reset*: an
+    # offset belongs to a group id, so publishing a new name makes a
+    # consumer re-read the topic from the beginning. That is the recovery
+    # procedure when a consumer has been quietly committing past messages
+    # it did not handle.
+    kafka_notifications_group: str = "smartcourse.notifications"
+
+    # What a consumer with no committed offset does on its first ever run.
+    #
+    # `earliest` reads everything still on the topic; `latest` skips
+    # straight to messages that arrive from now on. Kafka's own default is
+    # latest, which means a consumer added to a system that has been live
+    # for a week begins by ignoring that week - almost never what adding a
+    # consumer is meant to do.
+    #
+    # Only consulted when the group has no offset. Once it has committed
+    # once, this value is never read again.
+    kafka_auto_offset_reset: Literal["earliest", "latest"] = "earliest"
+
+    # How long one poll waits for a message before returning empty-handed.
+    #
+    # Not a throughput setting - a waiting poll returns the instant a
+    # message arrives. It is how often the loop gets the chance to notice
+    # it has been asked to shut down, so it is also the worst-case delay on
+    # a Ctrl-C or a `compose down`.
+    kafka_poll_timeout_seconds: float = 1.0
+
     # --- the dispatcher ---------------------------------------------------
     # How many outbox rows one pass claims, sends and marks. The rows stay
     # locked for the whole pass, so this trades throughput against how long

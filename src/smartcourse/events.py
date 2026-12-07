@@ -34,8 +34,10 @@ is retention and schema surface spent on nothing.
 See docs/DESIGN.md section 3b.
 """
 
+import json
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -267,4 +269,115 @@ def course_completed(
             "student_id": str(student_id),
             "course_id": str(course_id),
         },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Reading them back
+# ---------------------------------------------------------------------------
+#
+# Everything above writes an event. Everything below reads one, and they are
+# in the same file on purpose: the envelope's shape is a contract between a
+# producer and a consumer that never meet, and a contract kept in two files
+# is a contract that drifts. Add a field to `_build` and the parser below is
+# the next thing you see.
+
+
+class MalformedEvent(Exception):
+    """These bytes are not an envelope this code can read.
+
+    Permanent, always. A message that is not JSON will not be JSON in thirty
+    minutes, and one missing `event_id` will not grow one. Retrying it would
+    block its partition forever - which is the single worst failure mode a
+    consumer has, because nothing errors and everything behind the bad
+    message silently stops.
+    """
+
+
+@dataclass(frozen=True)
+class Envelope:
+    """One event, as a consumer sees it.
+
+    A dataclass rather than the raw dict `json.loads` returns, for one
+    reason that is worth the file: `event["event_id"]` is a KeyError waiting
+    to happen in whichever consumer is written last, at whichever hour it
+    first meets a message it did not expect. Parsing once, at the edge, means
+    every consumer downstream can only receive something complete.
+
+    `data` stays a dict. Its shape is per event type, this module cannot know
+    which consumer cares about which, and turning it into five more classes
+    would put every consumer's expectations into the shared parser.
+    """
+
+    event_id: UUID
+    event_type: str
+    occurred_at: datetime
+    version: int
+    data: dict[str, Any]
+
+
+def parse(raw: bytes) -> Envelope:
+    """Turn the bytes off a topic into an `Envelope`, or refuse them.
+
+    The envelope is deliberately validated and `data` deliberately is not.
+    The four header fields are what *every* consumer needs - the id to spot a
+    duplicate, the type to route, the version to decide whether it can read
+    this at all - so a message missing one is unusable by anybody. What is
+    inside `data` is only meaningful to the consumer that wants it, and that
+    consumer is the right place to complain.
+
+    Nothing here is lenient. There is no default event_id, no fallback type,
+    no "close enough" timestamp. A consumer that quietly invents an id for a
+    message that lacks one has disabled its own idempotency check, and will
+    do so without a single line in the log.
+    """
+    try:
+        payload = json.loads(raw)
+    except (TypeError, ValueError, UnicodeDecodeError) as err:
+        raise MalformedEvent(f"not JSON: {err}") from err
+
+    if not isinstance(payload, dict):
+        raise MalformedEvent(f"expected a JSON object, got {type(payload).__name__}")
+
+    missing = {"event_id", "event_type", "occurred_at", "version"} - payload.keys()
+    if missing:
+        raise MalformedEvent(f"missing {', '.join(sorted(missing))}")
+
+    try:
+        event_id = UUID(str(payload["event_id"]))
+    except ValueError as err:
+        raise MalformedEvent(f"event_id is not a UUID: {err}") from err
+
+    try:
+        occurred_at = datetime.fromisoformat(str(payload["occurred_at"]))
+    except ValueError as err:
+        raise MalformedEvent(f"occurred_at is not a timestamp: {err}") from err
+
+    version = payload["version"]
+    if not isinstance(version, int) or isinstance(version, bool):
+        raise MalformedEvent(f"version is not an integer: {version!r}")
+
+    # A *newer* version is accepted, and that is a decision rather than an
+    # oversight.
+    #
+    # Version 1 is this envelope. Version 2 will be this envelope with
+    # something added, because that is the only change the compatibility mode
+    # we will register with Schema Registry permits. Extra fields a consumer
+    # does not read cost it nothing, so refusing them would mean every
+    # consumer must be redeployed *before* any producer can add a field -
+    # and in the wrong order, the whole pipeline stops.
+    #
+    # Accepting them means a consumer that has not been updated keeps working
+    # on the fields it already knows. The day a change is genuinely breaking,
+    # it gets a new topic rather than a new version number.
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise MalformedEvent(f"data is not an object: {type(data).__name__}")
+
+    return Envelope(
+        event_id=event_id,
+        event_type=str(payload["event_type"]),
+        occurred_at=occurred_at,
+        version=version,
+        data=data,
     )
