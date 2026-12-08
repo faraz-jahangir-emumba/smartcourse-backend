@@ -20,11 +20,25 @@ WORKDIR /app
 # seconds instead of a minute.
 COPY pyproject.toml uv.lock ./
 
-# --no-install-project because the source is not here yet; this installs only
-# what the lockfile names. --frozen fails if the lockfile and pyproject have
-# drifted, so a dependency added without re-locking is caught at build time
-# rather than working on one machine and not another.
-RUN uv sync --frozen --no-install-project
+# Each workspace member's pyproject too, and only its pyproject. uv resolves
+# the whole workspace at once, so it has to see every member's dependency
+# list before it can install anything - but a dependency list changes far less
+# often than the code beside it, which is what keeps this layer cached.
+#
+# One line per member, deliberately. `COPY packages/*/pyproject.toml` would
+# flatten them all into one file, because Docker's COPY does not reconstruct
+# the directory tree from a glob.
+COPY packages/smartcourse/pyproject.toml packages/smartcourse/
+
+# --no-install-workspace, not --no-install-project. The latter skips only the
+# root, and in a workspace the root is not where the code is - every member
+# would still be installed, and the source is not here yet. This installs
+# exactly what the lockfile names and nothing of ours.
+#
+# --frozen fails if the lockfile and pyproject have drifted, so a dependency
+# added without re-locking is caught at build time rather than working on one
+# machine and not another.
+RUN uv sync --frozen --no-install-workspace
 
 # Now the code, which changes on nearly every build.
 COPY . .

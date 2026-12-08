@@ -1,32 +1,36 @@
-[project]
-name = "smartcourse"
-version = "0.1.0"
-description = "Backend for SmartCourse, EduCorp's course delivery platform"
-readme = "README.md"
-authors = [
-    { name = "faraz-jahangir-emumba", email = "faraz.jahangir@emumba.com" }
-]
-requires-python = ">=3.12"
-dependencies = [
-    "alembic>=1.20.0",
-    "argon2-cffi>=25.1.0",
-    "asyncpg>=0.31.0",
-    "confluent-kafka>=2.16.1",
-    "fastapi>=0.141.1",
-    "pydantic-settings>=2.15.0",
-    "pydantic[email]>=2.13.5",
-    "pyjwt>=2.14.0",
-    "sqlalchemy[asyncio]>=2.0.54",
-    "temporalio>=1.34.0",
-    "uvicorn[standard]>=0.52.4",
-]
+# The workspace root.
+#
+# Deliberately not a package: there is no [project] table here, so nothing is
+# built or installed from the repository root. Every piece of code lives in a
+# member under packages/, and each member declares its own dependencies.
+#
+# Why this shape, rather than one package with five subfolders: a subfolder
+# cannot stop another subfolder importing it. A member can. When Enrollment
+# becomes its own package, its pyproject will not list Catalog, so
+# `uv sync --package smartcourse-enrollment` in its Dockerfile installs
+# Catalog nowhere, and `from smartcourse.catalog...` fails in the container
+# that runs it. The boundary stops being a comment and becomes a resolution
+# error.
+#
+# One caveat worth knowing: a plain `uv sync` here installs every member into
+# the one development virtualenv, so a cross-service import still works on
+# your laptop. The deployment is what enforces it. A lint rule is the
+# remaining piece, and is its own commit.
+#
+# The shared lockfile is on purpose: uv locks the whole workspace at once, so
+# five services cannot drift onto five versions of SQLAlchemy.
+[tool.uv.workspace]
+members = ["packages/*"]
 
-[project.scripts]
-smartcourse = "smartcourse:main"
-
-[build-system]
-requires = ["uv_build>=0.12.10,<0.13.0"]
-build-backend = "uv_build"
+[dependency-groups]
+# Tooling, not application code: these belong to the repository rather than to
+# any one service, which is exactly what a workspace root is for.
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "ruff>=0.17.3",
+]
 
 [tool.pytest.ini_options]
 # Lets async test functions run without decorating every one of them.
@@ -43,8 +47,19 @@ addopts = "-q"
 # against a database, so rewriting one to satisfy a style rule changes
 # history for no benefit - and the few findings in them are all from
 # Alembic's own template.
-exclude = ["src/smartcourse/infra/db/migrations"]
+#
+# The glob rather than one path: every service gets its own migration tree,
+# and this should cover the next four without being edited again.
+exclude = ["packages/*/src/*/infra/db/migrations"]
 
+# Where first-party code lives, which is how the import sorter decides that
+# `smartcourse` is ours and belongs in its own group rather than beside
+# fastapi. Ruff infers "." and "src" by default, and the move broke that
+# inference: with the code under packages/smartcourse/src it read every one
+# of our own imports as third-party and wanted them merged in. Eighteen
+# findings, all of them the same mistake. The glob covers the members we have
+# not written yet.
+src = [".", "packages/*/src"]
 line-length = 88
 target-version = "py312"
 
@@ -78,11 +93,3 @@ select = ["E", "F", "I", "UP", "B", "SIM", "C4", "ASYNC", "LOG", "BLE", "RUF"]
 # it found fourteen on the first run - comments written against rules that
 # were never enabled, suppressing warnings nobody was issuing. A dead
 # suppression is worse than none, because the next reader believes it.
-
-[dependency-groups]
-dev = [
-    "httpx>=0.28.1",
-    "pytest>=9.1.1",
-    "pytest-asyncio>=1.4.0",
-    "ruff>=0.17.3",
-]

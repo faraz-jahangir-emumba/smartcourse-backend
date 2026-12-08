@@ -535,8 +535,26 @@ claims success. Both have happened here; both were written by hand.
 
 ## Project layout
 
+One repository, a uv workspace, one package per service. Today there is only
+one member — the original application — and each service is carved out of it
+in turn. `docs/ARCHITECTURE.md` has the target.
+
 ```
-src/smartcourse/
+pyproject.toml          workspace root; builds nothing, owns the tooling
+uv.lock                 one lockfile for every member, so they cannot drift
+packages/
+└─ smartcourse/         the application, shrinking as services move out
+   ├─ pyproject.toml    this service's dependencies, not the repository's
+   └─ src/smartcourse/
+```
+
+A member cannot be imported unless it is a declared dependency, so
+`uv sync --package <member>` in a Dockerfile installs that service and
+nothing else. A plain `uv sync` installs them all into one development
+virtualenv, so the boundary holds at deployment rather than on your laptop.
+
+```
+packages/smartcourse/src/smartcourse/
 ├─ api/                 HTTP
 │  ├─ routers/          one module per area
 │  ├─ schemas/          what crosses the wire, kept apart from the models
